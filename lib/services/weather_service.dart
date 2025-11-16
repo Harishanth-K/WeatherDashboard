@@ -1,40 +1,58 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
-import '../models/weather_model.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../models/weather_data.dart';
 
 class WeatherService {
-  static Future<WeatherModel> fetchWeather(double latitude, double longitude) async {
-    final url = 
-        'https://api.open-meteo.com/v1/forecast?latitude=$latitude&longitude=$longitude&current_weather=true';
+  static const String _cacheKey = 'cached_weather_data';
+
+  Future<WeatherData> fetchWeather(double latitude, double longitude) async {
+    final url = 'https://api.open-meteo.com/v1/forecast?latitude=$latitude&longitude=$longitude&current_weather=true';
     
-    final response = await http.get(Uri.parse(url)).timeout(
-      const Duration(seconds: 8),
-    );
+    try {
+      final response = await http.get(Uri.parse(url)).timeout(
+        const Duration(seconds: 10),
+      );
 
-    if (response.statusCode != 200) {
-      throw Exception('HTTP ${response.statusCode}');
+      if (response.statusCode == 200) {
+        final data = json.decode(response.body);
+        final weatherData = WeatherData.fromJson(data);
+        
+        // Cache the successful result
+        await _cacheWeatherData(weatherData);
+        
+        return weatherData;
+      } else {
+        throw Exception('Failed to load weather data. Status: ${response.statusCode}');
+      }
+    } catch (e) {
+      // Try to load from cache if network request fails
+      final cachedData = await getCachedWeather();
+      if (cachedData != null) {
+        return cachedData;
+      }
+      rethrow;
     }
-
-    final data = jsonDecode(response.body);
-    
-    if (!data.containsKey('current_weather')) {
-      throw Exception('Malformed API response');
-    }
-
-    return WeatherModel.fromJson(data['current_weather']);
   }
 
-  static (double, double) calculateCoordinates(String index) {
-    if (index.length < 4) {
-      throw Exception('Index must be at least 4 characters long');
+  Future<void> _cacheWeatherData(WeatherData data) async {
+    final prefs = await SharedPreferences.getInstance();
+    final jsonString = json.encode(data.toJson());
+    await prefs.setString(_cacheKey, jsonString);
+  }
+
+  Future<WeatherData?> getCachedWeather() async {
+    final prefs = await SharedPreferences.getInstance();
+    final jsonString = prefs.getString(_cacheKey);
+    
+    if (jsonString != null) {
+      final jsonData = json.decode(jsonString);
+      return WeatherData.fromCache(jsonData);
     }
+    return null;
+  }
 
-    final firstTwo = int.tryParse(index.substring(0, 2)) ?? 0;
-    final nextTwo = int.tryParse(index.substring(2, 4)) ?? 0;
-
-    final lat = 5 + (firstTwo / 10.0);
-    final lon = 79 + (nextTwo / 10.0);
-
-    return (lat, lon);
+  String buildRequestUrl(double latitude, double longitude) {
+    return 'https://api.open-meteo.com/v1/forecast?latitude=$latitude&longitude=$longitude&current_weather=true';
   }
 }
